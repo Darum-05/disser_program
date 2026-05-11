@@ -874,6 +874,8 @@ def solve_optimal_beam(x, tv, rhoA=1.0, EI=0.01, R=5.0,
         phi0=phi0, y0=y0,
     )
 
+
+
 # ══════════════════════════════════════════════════════════════
 # ВОРКЕР (расчёт в отдельном потоке)
 # ══════════════════════════════════════════════════════════════
@@ -1128,6 +1130,132 @@ class TaskPage(QWidget):
     """Страница одной задачи: левая панель + белый график справа."""
     status_changed = pyqtSignal(str)
 
+    # ── ТЕСТ 1: таблица амплитуда vs v0 ──────────────────────────────
+    def _test_amplitude_table(self):
+        """Выводит таблицу зависимости максимальной амплитуды от v0"""
+        try:
+            x = np.linspace(_fv(self._f_x0), _fv(self._f_x1), _iv(self._f_Nx))
+            t = np.linspace(_fv(self._f_t0), _fv(self._f_t1), _iv(self._f_Nt))
+
+            params = {}
+            for k, v in self._fields.items():
+                if k in ('N', 'max_iter'):
+                    params[k] = _iv(v)
+                else:
+                    params[k] = _fv(v)
+
+            c = params.get('c', 1.0)
+            D = params.get('D', 0.005)
+            m = params.get('m', 1.0)
+
+            # Список решателей для задач 0-12
+            solvers = [solve_task1, solve_task2, solve_task3, solve_task4, solve_task5,
+                       solve_task6, solve_task7, solve_task8, solve_task9, solve_task10,
+                       solve_task11, solve_task12, solve_task13]
+
+            if self.task_id < len(solvers):
+                solver = solvers[self.task_id]
+            else:
+                QMessageBox.information(self, "Тест 1", "Тест доступен только для задач 1-13")
+                return
+
+            v0_values = [0.005, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+            results = []
+            for v0 in v0_values:
+                U = solver(x, t, v0=v0, c=c, D=D, m=m)
+                max_amp = float(np.max(np.abs(U)))
+                results.append((v0, max_amp))
+
+            table = "\n"
+            table += "=" * 60 + "\n"
+            table += "  ТЕСТ 1: Зависимость максимальной амплитуды от v₀\n"
+            table += f"  Задача {self.task_id + 1}, c={c}, D={D}, m={m}\n"
+            table += "=" * 60 + "\n"
+            table += f"{'v₀':>12} | {'max|u(x,t)|':>20}\n"
+            table += "-" * 60 + "\n"
+            for v0, amp in results:
+                table += f"{v0:>12.4f} | {amp:>20.6e}\n"
+            table += "=" * 60 + "\n"
+
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Тест 1: Амплитуда vs v₀")
+            msg.setText(table)
+            msg.exec()
+
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка теста", str(e))
+
+    # ── ТЕСТ 2: сходимость градиентного метода ──────────────────────
+    def _test_gradient_table(self):
+        """Выводит таблицу сходимости градиентного метода (только для задач 14 и 15)"""
+        # Проверяем, что это задача оптимизации (индексы 13 и 14 в TASK_DEFS)
+        if self.task_id not in (13, 14):
+            QMessageBox.information(self, "Тест 2",
+                                    "Тест 2 работает только для задач оптимального управления\n"
+                                    "(Опт. управление – Полотно или Опт. управление – Балка)")
+            return
+
+        try:
+            x = np.linspace(_fv(self._f_x0), _fv(self._f_x1), _iv(self._f_Nx))
+            t = np.linspace(_fv(self._f_t0), _fv(self._f_t1), _iv(self._f_Nt))
+
+            params = {}
+            for k, v in self._fields.items():
+                if k in ('N', 'max_iter'):
+                    params[k] = _iv(v)
+                else:
+                    params[k] = _fv(v)
+
+            R = _fv(self._f_R) if hasattr(self, '_f_R') else 5.0
+            max_iter = _iv(self._f_iter) if hasattr(self, '_f_iter') else 40
+
+            if self.task_id == 13:
+                result = solve_optimal(x, t, v0=params.get('v0', 0.15),
+                                       c=params.get('c', 1.0),
+                                       D=params.get('D', 0.005),
+                                       m=params.get('m', 1.0),
+                                       R=R, max_iter=max_iter)
+            else:
+                result = solve_optimal_beam(x, t,
+                                            rhoA=params.get('rhoA', 1.0),
+                                            EI=params.get('EI', 0.01),
+                                            R=R, max_iter=max_iter)
+
+            J_hist = result['J_hist']
+
+            table = "\n"
+            table += "=" * 70 + "\n"
+            table += "  Тест 2: Сходимость градиентного метода\n"
+            table += "  Уменьшение функционала по итерациям (в %)\n"
+            table += "=" * 70 + "\n"
+            table += f"{'Итерация':>10} | {'J(u_k)':>15} | {'ΔJ, %':>12}\n"
+            table += "-" * 70 + "\n"
+
+            prev = J_hist[0]
+            for k, J in enumerate(J_hist):
+                if k == 0:
+                    red = 0.0
+                else:
+                    red = (prev - J) / prev * 100
+                table += f"{k:>10} | {J:>15.6e} | {red:>12.4f}\n"
+                prev = J
+
+            total = (J_hist[0] - J_hist[-1]) / J_hist[0] * 100 if J_hist[0] > 0 else 0
+            table += "=" * 70 + "\n"
+            table += f"  ИТОГО: уменьшение функционала на {total:.2f}% за {len(J_hist) - 1} итераций\n"
+            table += "=" * 70
+
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Тест 2: Сходимость градиентного метода")
+            msg.setText(table)
+            msg.exec()
+
+            # Показываем график сходимости
+            self._swap_plot('2d')
+            self._plot.plot_convergence(J_hist)
+
+        except Exception as e:
+            QMessageBox.warning(self, "Ошибка теста", str(e))
     def __init__(self, task_id, title, eq_text, solver_func, param_defs, parent=None):
         """
         task_id     — int (0–14)
@@ -1247,11 +1375,20 @@ class TaskPage(QWidget):
         ll.addWidget(params_scroll, 1)
 
         # Кнопки
-        br = QHBoxLayout()
+        br = QVBoxLayout()
         self._btn_plot  = QPushButton('▶  Построить'); self._btn_plot.setObjectName('btn_plot'); self._btn_plot.setStyleSheet("color: #000000;")
         self._btn_clear = QPushButton('✕  Очистить');  self._btn_clear.setObjectName('btn_clear'); self._btn_clear.setStyleSheet("color: #000000;")
         self._btn_save  = QPushButton('💾  Сохранить'); self._btn_save.setObjectName('btn_save'); self._btn_save.setStyleSheet("color: #000000;")
-        for b in (self._btn_plot,self._btn_clear,self._btn_save): br.addWidget(b)
+        self._btn_test1 = QPushButton('📊  Тест 1: Амплитуда vs v₀'); self._btn_test1.setObjectName('btn_test1'); self._btn_test1.setStyleSheet("color: #000000;")
+        self._btn_test2 = QPushButton('📈  Тест 2: Сходимость (%)'); self._btn_test2.setObjectName('btn_test2'); self._btn_test2.setStyleSheet("color: #000000;")
+
+        br1 = QHBoxLayout()
+        br1.addWidget(self._btn_plot)
+        br1.addWidget(self._btn_clear)
+        br1.addWidget(self._btn_save)
+        br.addLayout(br1)
+        br.addWidget(self._btn_test1)
+        br.addWidget(self._btn_test2)
         ll.addLayout(br)
 
         # Прогресс
@@ -1273,6 +1410,8 @@ class TaskPage(QWidget):
         self._btn_plot.clicked.connect(self._run)
         self._btn_clear.clicked.connect(self._clear)
         self._btn_save.clicked.connect(self._plot.save_figure)
+        self._btn_test1.clicked.connect(self._test_amplitude_table)
+        self._btn_test2.clicked.connect(self._test_gradient_table)
         self._combo_view.currentIndexChanged.connect(self._on_view_changed)
 
     # ── Смена режима ──────────────────────────────────────────
